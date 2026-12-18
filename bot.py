@@ -1,6 +1,8 @@
 import asyncio
+import csv
 import logging
 import os
+from pathlib import Path
 
 import db
 from aiogram import Bot, Dispatcher, F
@@ -10,11 +12,14 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
+    FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
 )
 from dotenv import load_dotenv
+
+ORDERS_TABLE = Path(__file__).parent / "orders.csv"
 
 dp = Dispatcher()
 
@@ -33,6 +38,8 @@ MENU_TEXT = "Our Menu:\n\n" \
             "• Cappuccino - $3.50\n" \
             "• Latte - $4.00\n" \
             "• Chocolate Croissant - $3.50"
+
+NOT_ADMIN = "This command is available to administrators only."
 
 main_kb = InlineKeyboardMarkup(
     inline_keyboard=[
@@ -61,10 +68,19 @@ async def cmd_start(message: Message) -> None:
 
 @dp.message(Command("help"))
 async def cmd_help(message: Message) -> None:
-    await message.answer("1. /start - Start the bot\n"
-                         "2. /help - Show available commands\n"
-                         "3. /cancel - Cancel current order\n"
-                         "4. /orders - Show all orders")
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("1. /start - Start the bot\n"
+                             "2. /help - Show available commands\n"
+                             "3. /cancel - Cancel current order", 
+                             reply_markup=back_kb)
+    else:
+        await message.answer("1. /start - Start the bot\n"
+                             "2. /help - Show available commands\n"
+                             "3. /cancel - Cancel current order\n\n"
+                             "ADMINS ONLY:\n"
+                             "1. /orders - Show all orders\n"
+                             "2. /export - Export all orders", 
+                             reply_markup=back_kb)
 
 @dp.message(Command("cancel"))
 async def cmd_cancel_order(message: Message, state: FSMContext) -> None:
@@ -80,7 +96,7 @@ async def cmd_cancel_order(message: Message, state: FSMContext) -> None:
 @dp.message(Command("orders"))
 async def cmd_show_orders(message: Message) -> None:
     if message.from_user.id != ADMIN_ID:
-        await message.answer("This command is available to administrators only.")
+        await message.answer(NOT_ADMIN)
         return
 
     orders = await db.get_orders()
@@ -97,6 +113,30 @@ async def cmd_show_orders(message: Message) -> None:
     await message.answer("Orders list:\n\n"
                         f"{text}",
                         reply_markup=back_kb)
+
+@dp.message(Command("export"))
+async def export_orders(message: Message) -> None:
+    if message.from_user.id != ADMIN_ID:
+        await message.answer(NOT_ADMIN)
+        return
+
+    orders = await db.get_orders()
+    if not orders:
+        await message.answer("No orders to export.")
+        return
+
+    await asyncio.to_thread(write_orders_csv, ORDERS_TABLE, orders)
+    doc = FSInputFile(ORDERS_TABLE)
+    try:
+        await message.answer_document(doc, caption="Exported orders.")
+    finally:
+        ORDERS_TABLE.unlink(missing_ok=True)
+
+def write_orders_csv(path: Path, orders: list[tuple]) -> None:
+    with open(path, "w", newline="", encoding="utf-8-sig") as file:
+        writer = csv.writer(file, delimiter=";")
+        writer.writerow(["ID", "Name", "Phone", "Order", "Status"])
+        writer.writerows(orders)
 
 class OrderForm(StatesGroup):
     name = State()
