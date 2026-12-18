@@ -76,12 +76,14 @@ python bot.py
 
 ### 1. Interactive Menu and Step-by-Step Order Form
 
-<img width="420" alt="Interactive menu and order form" src="https://github.com/user-attachments/assets/2b8793e1-d5dd-4615-8bee-8dddc08d7bce" />
+<img width="497" alt="Interactive menu and order form" src="https://github.com/user-attachments/assets/8cbec48a-d699-4979-a677-d2367beb12f5" />
+
 
 ### 2. Admin Notification and Order Summary
 
-<img width="410" alt="Admin approval buttons and order summary" src="https://github.com/user-attachments/assets/bcbb972f-26c3-4386-9e28-f93e111dd9ed" />
+<img width="543" alt="Admin approval buttons and order summary" src="https://github.com/user-attachments/assets/b5ca02f9-6cac-4413-a755-cecf6ac0d208" />
 
 ### 3. CSV Export
 
-<img width="290" alt="CSV orders export" src="https://github.com/user-attachments/assets/15574ca5-fbe0-4775-ab26-2be879c554ea" />
+<img width="362" alt="CSV orders export" src="https://github.com/user-attachments/assets/db3985f9-39d4-4c87-8ef2-98eafc605705" />
+
