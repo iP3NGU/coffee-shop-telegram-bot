@@ -1,8 +1,10 @@
 import asyncio
+import logging
 import os
 
 import db
 from aiogram import Bot, Dispatcher, F
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -14,11 +16,15 @@ from aiogram.types import (
 )
 from dotenv import load_dotenv
 
+dp = Dispatcher()
+
 load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 
-dp = Dispatcher()
+LOGGER = logging.getLogger(__name__)
+USER_NOT_FOUND = "Failed to send notification to the user"
+ADMIN_NOT_FOUND = "Failed to send notification to the admin"
 
 WELCOME_TEXT = "Welcome to Morning & Bean Coffee Shop! Choose a section below:"
 MENU_TEXT = "Our Menu:\n\n" \
@@ -30,7 +36,7 @@ MENU_TEXT = "Our Menu:\n\n" \
 
 main_kb = InlineKeyboardMarkup(
     inline_keyboard=[
-        [InlineKeyboardButton(text="☕ Place a Order", callback_data="order")],
+        [InlineKeyboardButton(text="☕ Place an Order", callback_data="order")],
         [InlineKeyboardButton(text="Menu & Prices", callback_data="services"), 
          InlineKeyboardButton(text="Contacts", callback_data="contacts")], 
         [InlineKeyboardButton(text="About Us", callback_data="about")]
@@ -41,6 +47,13 @@ back_kb = InlineKeyboardMarkup(
         [InlineKeyboardButton(text="⬅️ Back to Menu", callback_data="menu")]
     ]
 )
+def get_admin_order_kb(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Confirm", callback_data=f"confirm_{order_id}"),
+             InlineKeyboardButton(text="❌ Reject", callback_data=f"reject_{order_id}")]
+        ]
+    )
 
 @dp.message(CommandStart())
 async def cmd_start(message: Message) -> None:
@@ -74,15 +87,16 @@ async def cmd_show_orders(message: Message) -> None:
     lines = []
 
     if orders:
-        for order_id, name, phone, item in orders:
-            lines.append(f"{order_id}. {name} ({phone}) - {item}")
+        for order_id, name, phone, item, status in orders:
+            lines.append(f"{order_id}. [{status}] {name} ({phone}) - {item}")
     else:
         await message.answer("No orders yet.")
         return
 
     text = "\n".join(lines)
     await message.answer("Orders list:\n\n"
-                f"{text}", reply_markup=back_kb)
+                        f"{text}",
+                        reply_markup=back_kb)
 
 class OrderForm(StatesGroup):
     name = State()
@@ -127,20 +141,27 @@ async def get_item(message: Message, state: FSMContext) -> None:
         data = await state.get_data()
         item = message.text.strip()
         await state.clear()
-        await db.add_order(data["name"], data["phone"], item)
-        await message.bot.send_message(chat_id=ADMIN_ID, text="🔔 New order!\n\n"
-                                                             f"{data['name']} ({data['phone']}) - {item}")
-        await message.answer( "✅ Order recieved!\n\n"
+        order_id = await db.add_order(message.from_user.id, data["name"], data["phone"], item)
+        try:
+            if ADMIN_ID:
+                await message.bot.send_message(chat_id=ADMIN_ID, text=f"🔔 New order #{order_id}!\n\n"
+                                                                      f"{data['name']} ({data['phone']}) - {item}",
+                                                                      reply_markup=get_admin_order_kb(order_id))
+        except (TelegramBadRequest, TelegramForbiddenError):
+            LOGGER.warning(ADMIN_NOT_FOUND)
+        await message.answer("✅ Order received!\n\n"
                             f"Name: {data['name']}\n"
                             f"Phone: {data['phone']}\n"
                             f"Order: {item}\n\n"
-                            "We will contact you shortly to confirm. Thank you for choosing Morning & Bean!", reply_markup=back_kb)
+                            "We will contact you shortly to confirm. Thank you for choosing Morning & Bean!", 
+                            reply_markup=back_kb)
     else:
         await message.answer("Please type what you would like to order as text:")
 
 @dp.callback_query(F.data == "services")
 async def show_services(callback: CallbackQuery) -> None:
-    await callback.message.edit_text(MENU_TEXT, reply_markup=back_kb)
+    await callback.message.edit_text(MENU_TEXT, 
+                                     reply_markup=back_kb)
     await callback.answer()
 
 @dp.callback_query(F.data == "contacts")
@@ -148,18 +169,57 @@ async def show_contacts(callback: CallbackQuery) -> None:
     await callback.message.edit_text("Our Contacts:\n"
                                      "Address: 12 Deribasivska St\n"
                                      "Hours: Daily, 08:00 - 21:00\n"
-                                     "Phone: +38 (099) 123-45-67", reply_markup=back_kb)
+                                     "Phone: +38 (099) 123-45-67", 
+                                     reply_markup=back_kb)
     await callback.answer()
 
 @dp.callback_query(F.data == "about")
 async def show_about(callback: CallbackQuery) -> None:
     await callback.message.edit_text("Morning & Bean is a cozy coffee shop with freshly roasted 100% Arabica, "
-                                     "homemade pastries, and fast Wi-Fi for work and study.", reply_markup=back_kb)
+                                     "homemade pastries, and fast Wi-Fi for work and study.", 
+                                     reply_markup=back_kb)
     await callback.answer()
 
 @dp.callback_query(F.data == "menu")
 async def show_menu(callback: CallbackQuery) -> None:
-    await callback.message.edit_text(WELCOME_TEXT, reply_markup=main_kb)
+    await callback.message.edit_text(WELCOME_TEXT, 
+                                     reply_markup=main_kb)
+    await callback.answer()
+
+@dp.callback_query(F.data.startswith("confirm_"))
+async def confirm_(callback: CallbackQuery) -> None:
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Admins only!", show_alert=True)
+        return
+    order_id = int(callback.data.split("_")[1])
+    await db.update_order_status(order_id, "confirmed")
+    await callback.message.edit_text(f"{callback.message.text}\n\n"
+                                          "✅ Status: Confirmed")
+    user_id = await db.get_order_user_id(order_id)
+    if user_id:
+        try:
+            await callback.bot.send_message(user_id, f"✅ Your order #{order_id} has been confirmed!\n"
+                                                      "See you at Morning & Bean.")
+        except (TelegramBadRequest, TelegramForbiddenError):
+            LOGGER.warning(USER_NOT_FOUND)
+    await callback.answer()
+    
+@dp.callback_query(F.data.startswith("reject_"))
+async def reject_(callback: CallbackQuery) -> None:
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Admins only!", show_alert=True)
+        return
+    order_id = int(callback.data.split("_")[1])
+    await db.update_order_status(order_id, "rejected")
+    await callback.message.edit_text(f"{callback.message.text}\n\n"
+                                      "❌ Status: Rejected")
+    user_id = await db.get_order_user_id(order_id)
+    if user_id:
+        try:
+            await callback.bot.send_message(user_id, f"❌ Sorry, your order #{order_id} was rejected.\n"
+                                                      "Please contact us for details.")
+        except (TelegramBadRequest, TelegramForbiddenError):
+            LOGGER.warning(USER_NOT_FOUND)
     await callback.answer()
 
 @dp.message()
